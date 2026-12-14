@@ -1,0 +1,252 @@
+#!/usr/bin/env ansible-playbook
+---
+# Admit the SSH nodes uc-node hands over.
+#
+# uc-node 0.4 writes one inventory entry per node into the client
+# inventory's nodes/, and pins each node's host key in known_hosts.d/<name>.
+# Writing the entry is its handover. Admission is a handshake: this playbook
+# adds each new SSH node to raw/admitted.yml and its pinned host key to
+# ssh/known_hosts, then connects through the admitted group's own strict
+# connection as initial, and becomes root with the batch password. A node
+# whose handshake fails is taken out again. Nothing on a node is changed.
+#
+# Incus nodes are not admitted here: the client's raw/incus.yml plugin lists
+# every running instance, and 10_onboard.yml reaches them through it.
+#
+# Admitted names must be fully qualified, such as prod.vishpala.com, as the
+# client inventory's checks require, so name SSH nodes that way in uc-node.
+#
+# It may run any number of times: a node already admitted is reported as
+# known and left as it is.
+#
+# Usage, from the uc-controller checkout, with the client inventory's raw
+# stage and its onboard stage, which defines onboard_ssh_private_key_file:
+#
+#   ansible-playbook $(scripts/inventory-args ~/.private/uc/example-org/uc-inventory raw onboard/dev) \
+#     ingress/playbooks/05_admit_nodes.yml -e admit_batch_id=raw-YYYY-MM-DD-NN
+#
+# admit_batch_id names the batch whose initial_password, in
+# ~/.secrets/uc/fleet/batches/<batch>.yml, is the sudo password uc-node gave
+# the initial user. Commit raw/admitted.yml and ssh/known_hosts afterwards.
+#
+# Exit status: 0 when every SSH node was admitted or is known; 2, after the
+# report, when a name is not fully qualified, a pinned host key is missing,
+# or a handshake failed.
+
+- name: Require a client inventory
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Require a client inventory, and find its root
+      ansible.builtin.import_tasks: ../../shared/tasks/require-client-inventory.yml
+
+- name: Admit the SSH nodes uc-node handed over
+  hosts: localhost
+  gather_facts: false
+  become: false
+
+  vars:
+    admit_root: "{{ uc_client_root }}"
+    admit_nodes_dir: "{{ admit_root }}/nodes"
+    admit_pins_dir: "{{ admit_root }}/known_hosts.d"
+    admit_admitted_file: "{{ admit_root }}/raw/admitted.yml"
+    admit_known_hosts: "{{ admit_root }}/ssh/known_hosts"
+    # A hostname label in front of a domain of at least two labels, as
+    # scripts/check_inventory.py requires.
+    admit_label: '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    admit_name_pattern: '^{{ admit_label }}(\.{{ admit_label }}){2,}$'
+
+  tasks:
+    - name: Set the admitted inventory's header
+      ansible.builtin.set_fact:
+        admit_header: |
+          # raw/admitted.yml
+          #
+          # Generated inventory, written only by uc-controller's admit playbooks,
+          # which add each raw node they admit and keep the ones already here.
+          # promote_node.py removes a host from it when promoting that host.
+          # Committed. Do not edit by hand. Connection settings come from
+          # uc-controller's inventory-defaults/raw/group_vars/admitted.yml; host keys
+          # are in ssh/known_hosts.
+
+    - name: Require the batch
+      ansible.builtin.assert:
+        that: admit_batch_id | default('') | length > 0
+        fail_msg: Give -e admit_batch_id=<batch>, the batch whose initial_password uc-node's initial user has.
+        quiet: true
+
+    # The admitted group becomes root with this password on every task, so a
+    # missing batch would fail every task on the node, its undo included.
+    - name: Read the batch's initial password, so a missing batch stops the run before anything is written
+      ansible.builtin.set_fact:
+        admit_batch_found: "{{ lookup('uc_secret', 'batches/' ~ admit_batch_id, key='initial_password') | length > 0 }}"
+      no_log: true
+
+    - name: Find uc-node's entries
+      ansible.builtin.find:
+        paths: "{{ admit_nodes_dir }}"
+        patterns: "*.yml"
+      register: admit_files
+
+    - name: Read uc-node's entries
+      ansible.builtin.set_fact:
+        admit_nodes: >-
+          {{ admit_nodes | default({})
+             | combine((lookup('ansible.builtin.file', item.path) | from_yaml).all.hosts) }}
+      loop: "{{ admit_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Read the admitted inventory
+      ansible.builtin.set_fact:
+        admit_current: >-
+          {{ ((lookup('ansible.builtin.file', admit_admitted_file, errors='ignore')
+               | default('', true) | from_yaml) or {}).get('admitted', {}).get('hosts') or {} }}
+
+    - name: Sort the entries
+      ansible.builtin.set_fact:
+        admit_incus: "{{ admit_all | difference(admit_ssh_all) }}"
+        admit_unnamed: "{{ admit_ssh_all | reject('match', admit_name_pattern) | list }}"
+        admit_known: "{{ admit_named | select('in', admit_current) | list }}"
+        admit_unpinned: "{{ admit_candidates | reject('in', admit_pinned) | list }}"
+        admit_new_names: "{{ admit_candidates | select('in', admit_pinned) | list }}"
+      vars:
+        admit_all: "{{ (admit_nodes | default({})).keys() | list }}"
+        admit_ssh_all: >-
+          {{ admit_nodes | default({}) | dict2items
+             | selectattr('value.ansible_connection', 'defined')
+             | selectattr('value.ansible_connection', 'eq', 'ssh')
+             | map(attribute='key') | list }}
+        admit_named: "{{ admit_ssh_all | select('match', admit_name_pattern) | list }}"
+        admit_candidates: "{{ admit_named | reject('in', admit_current) | list }}"
+        # uc-node pins each node's host key in known_hosts.d/<name>.
+        admit_pinned: >-
+          {{ admit_candidates | map('regex_replace', '^', admit_pins_dir ~ '/')
+             | select('file') | map('basename') | list }}
+
+    - name: Build the new nodes' entries
+      ansible.builtin.set_fact:
+        admit_entries: >-
+          {{ admit_entries | default({}) | combine({item: {
+               'ansible_host': admit_nodes[item].ansible_host,
+               'ansible_port': 22,
+               'raw_node_batch': admit_batch_id,
+               'raw_node_admitted': now().astimezone().isoformat(timespec='seconds')}}) }}
+      loop: "{{ admit_new_names }}"
+
+    - name: Write the new nodes into the admitted inventory
+      ansible.builtin.copy:
+        dest: "{{ admit_admitted_file }}"
+        mode: "0644"
+        content: >-
+          {{ admit_header }}{{ {'admitted': {'hosts': admit_current | combine(admit_entries)}}
+             | to_nice_yaml(indent=2, sort_keys=False) }}
+      when: admit_new_names | length > 0
+
+    - name: Add their pinned host keys to the controller's known hosts file
+      ansible.builtin.blockinfile:
+        path: "{{ admit_known_hosts }}"
+        create: true
+        mode: "0644"
+        marker: "# {mark} {{ item }}, admitted by 05_admit_nodes.yml"
+        block: "{{ lookup('ansible.builtin.file', admit_pins_dir ~ '/' ~ item) }}"
+      loop: "{{ admit_new_names }}"
+
+    - name: Reload the inventory so the next play sees the admitted nodes
+      ansible.builtin.meta: refresh_inventory
+
+- name: Shake hands with newly admitted nodes
+  hosts: admitted
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Skip nodes admitted earlier
+      ansible.builtin.meta: end_host
+      when: inventory_hostname not in hostvars['localhost'].admit_new_names | default([])
+
+    - name: Handshake
+      block:
+        # An unreachable node would leave the play without reaching rescue,
+        # so it is caught and failed here.
+        - name: Connect as initial, checking the host key against ssh/known_hosts
+          ansible.builtin.raw: "true"
+          changed_when: false
+          ignore_unreachable: true
+          register: admit_connect
+
+        - name: Stop when the connection failed
+          ansible.builtin.fail:
+            msg: "connection as initial failed: {{ admit_connect.msg | default(admit_connect.stderr | default('')) }}"
+          when: admit_connect.unreachable | default(false) or admit_connect.rc | default(1) != 0
+
+        - name: Become root with the batch password
+          ansible.builtin.raw: id -u
+          become: true
+          changed_when: false
+          ignore_unreachable: true
+          register: admit_become
+
+        - name: Require root
+          ansible.builtin.assert:
+            that:
+              - not admit_become.unreachable | default(false)
+              - admit_become.stdout | default('') | trim == '0'
+            fail_msg: "become with the batch password failed: {{ admit_become.msg | default(admit_become.stdout | default('')) }}"
+            quiet: true
+      rescue:
+        - name: Record the failure
+          ansible.builtin.set_fact:
+            admit_handshake_error: "{{ ansible_failed_result.msg | default('handshake failed') }}"
+
+- name: Undo admissions whose handshake failed, and report
+  hosts: localhost
+  gather_facts: false
+  become: false
+
+  vars:
+    admit_admitted_file: "{{ uc_client_root }}/raw/admitted.yml"
+    admit_known_hosts: "{{ uc_client_root }}/ssh/known_hosts"
+
+  tasks:
+    - name: Find nodes whose handshake failed
+      ansible.builtin.set_fact:
+        admit_failed: >-
+          {{ admit_new_names | select('in', hostvars) | map('extract', hostvars)
+             | selectattr('admit_handshake_error', 'defined')
+             | items2dict(key_name='inventory_hostname', value_name='admit_handshake_error') }}
+
+    - name: Remove them from the admitted inventory
+      ansible.builtin.copy:
+        dest: "{{ admit_admitted_file }}"
+        mode: "0644"
+        content: >-
+          {{ admit_header }}{{ {'admitted': {'hosts': (lookup('ansible.builtin.file', admit_admitted_file) | from_yaml).admitted.hosts
+             | dict2items | rejectattr('key', 'in', admit_failed) | items2dict}}
+             | to_nice_yaml(indent=2, sort_keys=False) }}
+      when: admit_failed | length > 0
+
+    - name: Remove their keys from the controller's known hosts file
+      ansible.builtin.blockinfile:
+        path: "{{ admit_known_hosts }}"
+        marker: "# {mark} {{ item }}, admitted by 05_admit_nodes.yml"
+        state: absent
+      loop: "{{ admit_failed | list }}"
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ (admit_new_names | reject('in', admit_failed) | map('regex_replace', '$', ': admitted') | list)
+             + (admit_failed | dict2items | map(attribute='key') | map('regex_replace', '$', ': handshake failed') | list)
+             + (admit_known | map('regex_replace', '$', ': known, already admitted') | list)
+             + (admit_incus | map('regex_replace', '$', ': Incus, reached through raw/incus.yml, not admitted') | list)
+             + (admit_unnamed | map('regex_replace', '$', ': not a fully qualified name, skipped') | list)
+             + (admit_unpinned | map('regex_replace', '$', ': no pinned host key in known_hosts.d/, skipped') | list) }}
+
+    - name: Fail when a node needs the operator
+      ansible.builtin.fail:
+        msg: >-
+          Not admitted: {{ (admit_failed | to_json) if admit_failed else '' }}
+          {{ admit_unnamed + admit_unpinned }}
+      when: admit_failed | length > 0 or admit_unnamed | length > 0 or admit_unpinned | length > 0

@@ -6,6 +6,10 @@ Write entries in the Unreleased section below as work happens. `scripts/cut-rele
 
 ## [Unreleased]
 
+### Added
+
+- `ingress/playbooks/05_admit_nodes.yml`, admission as a handshake for the nodes uc-node 0.4 hands over. It reads the client inventory's `nodes/`, adds each new SSH node to `raw/admitted.yml` and the host key uc-node pinned in `known_hosts.d/<name>` to `ssh/known_hosts`, then connects through the admitted group's strict connection as `initial` and becomes root with the batch password. A node whose handshake fails is taken out again. A missing batch stops the run before anything is written. Incus nodes are left to `raw/incus.yml`, and names that are not fully qualified are skipped. `05_admit.yml` is unchanged.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
