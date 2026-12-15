@@ -9,6 +9,8 @@ Write entries in the Unreleased section below as work happens. `scripts/cut-rele
 ### Added
 
 - `ingress/playbooks/05_admit_nodes.yml`, admission as a handshake for the nodes uc-node 0.4 hands over. It reads the client inventory's `nodes/`, adds each new SSH node to `raw/admitted.yml` and the host key uc-node pinned in `known_hosts.d/<name>` to `ssh/known_hosts`, then connects through the admitted group's strict connection as `initial` and becomes root with the batch password. A node whose handshake fails is taken out again. A missing batch stops the run before anything is written. Incus nodes are left to `raw/incus.yml`, and names that are not fully qualified are skipped. `05_admit.yml` is unchanged.
+- `converge/roles/caddy_static`, a multisite static web server for the specialize stage. steelcj.caddy runs Caddy from Debian's packages, and the role adds one folder under `/srv/www/` and one fragment in `/etc/caddy/sites.d/` for each site in `caddy_static_sites`, with a placeholder page for a new site, then validates the configuration and reloads Caddy. HTTP is opened as `firewall_specialize_services` in the client inventory's `webservers.yml`. Run with `-e specialize_role=caddy_static`.
+- steelcj.caddy `v0.2.4` in `requirements.yml`.
 
 ## [0.3.0] - 2026-12-01
 
