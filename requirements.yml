@@ -39,6 +39,12 @@ roles:
     # A commit, not a branch: the fork has no tagged release. This is the head
     # of master on 2026-11-13.
     version: 424960626fd48d86ecd23ba1654fdf8b722f7821
+
+  - name: steelcj.caddy
+    src: https://github.com/steelcj/ansible-role-caddy.git
+    scm: git
+    version: v0.2.4
+
   - name: robertdebock.epel
     version: 4.1.7
   - name: robertdebock.update
