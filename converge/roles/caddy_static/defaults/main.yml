@@ -1,0 +1,7 @@
+---
+# The sites this node serves, from the client inventory. name is the site's
+# folder under caddy_static_root and its fragment's name. address defaults to
+# name (automatic HTTPS); use http://<name> on a host that cannot get a
+# public certificate, or tls_internal: true for Caddy's own CA.
+caddy_static_sites: []
+caddy_static_root: /srv/www

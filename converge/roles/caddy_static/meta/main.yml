@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  author: Christopher Steel
+  description: Static websites on steelcj.caddy, one folder and one site fragment per site.
+  license: Apache-2.0
+  min_ansible_version: "2.15"
+
+# steelcj.caddy installs and runs Caddy, and imports /etc/caddy/sites.d/*.caddy.
+dependencies:
+  - role: steelcj.caddy

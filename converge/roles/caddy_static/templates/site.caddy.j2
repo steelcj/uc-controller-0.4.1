@@ -1,0 +1,8 @@
+# Written by uc-controller's caddy_static role. Do not edit by hand.
+{{ item.address | default(item.name) }} {
+    root * {{ caddy_static_root }}/{{ item.name }}
+    file_server
+{% if item.tls_internal | default(false) %}
+    tls internal
+{% endif %}
+}

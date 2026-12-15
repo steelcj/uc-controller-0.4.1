@@ -1,0 +1,59 @@
+---
+# steelcj.caddy, a dependency, has already run. This adds the sites, as that
+# role's Molecule scenario does.
+- name: The folder that holds the sites
+  ansible.builtin.file:
+    path: "{{ caddy_static_root }}"
+    state: directory
+    owner: root
+    group: caddy
+    mode: "0750"
+
+- name: A folder for each site
+  ansible.builtin.file:
+    path: "{{ caddy_static_root }}/{{ item.name }}"
+    state: directory
+    owner: root
+    group: caddy
+    mode: "0750"
+  loop: "{{ caddy_static_sites }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Only where the site has no page yet: publishing replaces it.
+- name: A placeholder page for a new site
+  ansible.builtin.copy:
+    dest: "{{ caddy_static_root }}/{{ item.name }}/index.html"
+    content: "<!doctype html><title>{{ item.name }}</title><p>{{ item.name }} on {{ inventory_hostname }}</p>\n"
+    force: false
+    owner: root
+    group: caddy
+    mode: "0640"
+  loop: "{{ caddy_static_sites }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: A site fragment for each site
+  ansible.builtin.template:
+    src: site.caddy.j2
+    dest: "/etc/caddy/sites.d/{{ item.name }}.caddy"
+    owner: root
+    group: caddy
+    mode: "0640"
+  loop: "{{ caddy_static_sites }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: caddy_static_fragments
+
+- name: Validate the whole configuration before reloading
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, caddy, --, /usr/bin/env, HOME=/var/lib/caddy,
+           /usr/bin/caddy, validate, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+  changed_when: false
+  when: caddy_static_fragments is changed
+
+- name: Reload Caddy when a site changed
+  ansible.builtin.systemd_service:
+    name: caddy.service
+    state: reloaded
+  when: caddy_static_fragments is changed
