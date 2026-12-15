@@ -8,12 +8,20 @@
 
 These documents still give `-i inventories/...` commands, the vault, or paths in the repository, from before the inventory split: `onboarding-a-raw-dev-node.md`, `onboarding/onboarding-a-new-incus-node-deb13.md` and its `-v0.1.2` copy, `fragment-001.md`, `bootstrapping an incus container.md`, `Preparing incus containers and vm's for ansible runs.md`, `incus-container-and-vm-discovery.md`, `incus--instance-naming-v0.1.3.md` and `uc-controller-adding-support-for-multi-source-raw-inventory-and-optimising-for-speed-v0.1.0.md`, all under `en/docs/`. Update each to `scripts/inventory-args` and a client inventory, or mark it as a record of its time. `guides/ssh/plain-vault-batch-passwords.md` is misnamed for what it holds, where documents and the Diceware kit belong, and names a private address and the controller's key file.
 
+### Guides for admission by handshake
+
+`ingress/playbooks/05_admit_nodes.yml` has only its header comment as documentation. Write a guide for admitting uc-node 0.4's nodes: name SSH nodes with a fully qualified name in uc-node, point `UC_INVENTORY` at the client inventory so `nodes/` and `known_hosts.d/` sit beside `raw/`, set `onboard_ssh_private_key_file` and `onboard_initial_authorized_keys` to the controller's key, and pass the batch with `-e admit_batch_id`. Then retire the guides that describe candidates.
+
 ## Controller Features
 
 ### "dummy inventory"
 
 At some point in time a dummy inventory can be created and/or generated for testing controller OOB using some standard containers or vm's 
 
+
+### An Incus node through every stage with uc-node 0.4
+
+On 14 December 2026 an SSH node, `prod.vishpala.com`, went from uc-node 0.4.0 through admission, onboarding, normalize and specialize. An Incus node, which reaches the stages through `raw/incus.yml` rather than admission, has not been run through with uc-node 0.4. Run `dev-vishpala-com` through every stage.
 
 ## Secrets
 
@@ -28,6 +36,10 @@ Once the inventory split is merged and works, recreate the GitHub repository wit
 ### An OpenBao backend for uc_secret
 
 `shared/plugins/lookup/uc_secret.py` reads `~/.secrets/uc/fleet/<path>.yml`. Replace its file read with OpenBao, at `batches/<batch>` in the client namespace's `fleet` mount, which the file path maps onto, as `en/docs/design/raw-node-handoff-inventories-and-secrets-v0.1.0.md` in uc-contracts describes. Playbooks and inventories do not change.
+
+### One password for initial, in one place
+
+The admitted group becomes root with `initial_password` from the batch file `fleet/batches/<batch>.yml`, and uc-node 0.4 puts a hash from its own file, `~/.secrets/uc/initial.hash`, on the node. Nothing checks that the two agree. On 14 December 2026 they did not, and admission failed with "Incorrect sudo password", which `05_admit_nodes.yml` reported and undid cleanly. Keep the password once, here, and have uc-node hash it at run time. With one password for `initial`, `05_admit_nodes.yml` could read one fleet secret, with no batch ID. Settle it together with uc-node's matching item.
 
 ### NOPASSWD: ALL during onboarding
 
@@ -51,13 +63,17 @@ The privileged access decision 0.3.0 gives this to normalization: create the aut
 
 ### Limits that leave out localhost
 
-Every playbook starts with a play on `localhost` that finds the client inventory, so `-l <host>` alone skips it, and the next play fails with `'HostVarsVars' has no attribute 'uc_client_stages'`. `-l <host>,localhost` works, and the guides say so. Either have the first play say it was left out, or find the client inventory without a play on `localhost`.
+Every playbook starts with a play on `localhost` that finds the client inventory, so `-l <host>` alone skips it, and the next play fails with `'HostVarsVars' has no attribute 'uc_client_stages'`. `-l <host>,localhost` works, and the guides say so. It was forgotten again on 14 December 2026, at onboarding. Either have the first play say it was left out, or find the client inventory without a play on `localhost`.
 
 ## Inventories
 
 ### Move towards the proposed client inventory layout
 
 The client inventory's layout is evolving. `en/docs/design/client-inventory-layout-v0.1.1.md` in uc-contracts sets today's tree beside the one the design is heading towards. uc-node's `intake/` and `candidates/` are in the template since 0.2.0, and the guides use the client's folder, `~/.private/uc/<client>/uc-inventory`. Still to come: a `specialized/<env>/` stage with `roles.yml` that takes the role files out of `normalized/`, `secrets.yml`, and admission writing its rejections to the client log beside the inventory. Try each change when its work comes due, and update `inventory-template/` and `en/docs/guides/client-inventories.md` with it.
+
+### Retire admission from candidates
+
+`05_admit_nodes.yml` admits uc-node 0.4's nodes by handshake, and worked on 14 December 2026. uc-node 0.4 writes no candidates and no confirmation, so `05_admit.yml` no longer has anything to admit. Once a second node has gone through the handshake, remove `05_admit.yml`, `ingress/playbooks/tasks/admit_candidate.yml`, `scripts/check_raw_confirmation.py`, the candidates and confirmation helpers, their tests, and the `candidates/` folder in `inventory-template/`. "Name the checker's findings by clause" goes with them.
 
 ### Admission as a reviewed event
 
@@ -67,6 +83,10 @@ Once a second person admits nodes, make admission a change that is reviewed: adm
 
 `scripts/check_raw_confirmation.py` reports some findings under names that are not clause identifiers, such as `Versioning`, `Host keys`, `Firewall` and `Firewall manager`, so a rejection cannot list them in `clauses`. Give those checks identifiers when the contract does. That is a contract change, in uc-contracts.
 
+### The webservers template and caddy_static
+
+A client's `normalized/dev/group_vars/webservers.yml` was written with `caddy_static_sites` and without `firewall_specialize_services`, so specialize ran, Caddy served both sites inside the node, and the firewall dropped HTTP. Put both settings in the template's `webservers.yml`, with a comment that a site is only reachable when HTTP is in `firewall_specialize_services`.
+
 ### discover_subnet in the client inventory
 
 `ingress/playbooks/00_discover.yml` defaults `discover_subnet` to an address range in code. Which subnet to scan is a fact about a client, so move it to the client inventory, in `raw/group_vars/all.yml` or the template's place for it, and give the code no default: a run without it refuses, rather than scanning a range that belongs to nobody in particular.
@@ -75,7 +95,13 @@ Once a second person admits nodes, make admission a change that is reviewed: adm
 
 ### Try the later fragments on an admitted node
 
-Onboarding has written `10-base` on an admitted node, a Linux Mint 22.3 laptop, and SSH through it works. The laptop has since been normalized, but its client's `firewall_normalize_services` is empty, so that run only confirmed that `20-normalize` stays absent. **Writing `20-normalize` on an admitted node is still untested**, and so is `30-specialize`: both have been written only on nodes reached as root. Write `20-normalize` on an admitted node whose client has a service in the list, check that SSH still works, and check `30-specialize` when an admitted node is specialized.
+Onboarding has written `10-base` on an admitted node, a Linux Mint 22.3 laptop, and SSH through it works. The laptop has since been normalized, but its client's `firewall_normalize_services` is empty, so that run only confirmed that `20-normalize` stays absent. **Writing `20-normalize` on an admitted node is still untested**, and so is `30-specialize`: both have been written only on nodes reached as root. Write `20-normalize` on an admitted node whose client has a service in the list, and check that SSH still works.
+
+`30-specialize` has since been written on an admitted node: on 14 December 2026 `prod.vishpala.com`, admitted by handshake, was specialized with `caddy_static`, `30-specialize` opened HTTP beside `10-base` and `20-normalize`, and SSH kept working.
+
+### Refuse a firewall that would shut the controller out
+
+Onboarding rewrites `10-base` from `firewall_onboard_ssh`, and checks the controller can still log in only after the firewall is reloaded. On 14 December 2026 its sources held the client's LAN, `192.168.1.0/24`, while the node was reached over the Incus bridge, so the reload dropped the controller's connection, and the node was recovered from the Incus side. Before applying the firewall, read the address the node sees the controller connect from, `SSH_CONNECTION` on the node, and refuse to apply sources that do not hold it. uc-node 0.4 does the same with a login through the firewall, and takes the firewall down if that fails.
 
 ### Change the SSH port at onboard
 
@@ -85,7 +111,31 @@ Dev and stage both stay on port 22 for now. `steelcj.foomuuri` allows only `foom
 
 `onboard/stage` allows SSH from `0.0.0.0/0`, any IPv4 address, which is as open as dev for IPv4. Narrow the IPv4 sources for SSH on stage.
 
+## Specialize
+
+### caddy_static: remove a site that leaves the list
+
+`converge/roles/caddy_static` adds a folder and a site fragment for each site in `caddy_static_sites`, and leaves a site that is taken off the list in place. Remove the fragment of a site no longer listed, validate, and reload. Keep its files under `/srv/www/` unless asked, since they may be the only copy.
+
+### caddy_static: HTTPS
+
+The first sites were served over plain HTTP, `address: http://<name>`, because a container on the Incus bridge cannot get a public certificate. On a host the internet can reach, use the site's name as its address so Caddy gets a certificate, open `https` beside `http` in `firewall_specialize_services`, and set `caddy_email` for the ACME account. `tls_internal: true` covers a test host that should still use TLS.
+
+### caddy_static: publish content
+
+A new site gets a placeholder page. Publish each site's build output, for example an Eleventy build, into `/srv/www/<site>/`, with rsync over the controller's connection, without replacing the placeholder step: publishing replaces the page, and the role never overwrites one.
+
+### caddy_static and steelcj.caddy_sites
+
+steelcj.caddy's ROADMAP plans a separate `steelcj.caddy_sites` role for site content roots, aliases, lifecycle and logging. `caddy_static` is the make-it-work version of that, in this repository. When `steelcj.caddy_sites` exists, replace `caddy_static` with it, and move its tests there.
+
 ## Roles
+
+### One folder for uc-controller's own roles
+
+`roles_path` lists five folders: `./roles` for roles being developed, `./shared/roles`, `./ingress/roles` and `./converge/roles` for uc-controller's own roles, and `~/.ansible/roles` for installed ones. Playbooks already choose roles by variable, such as `specialize_role`, so the folders only record whether a role belongs to ingress or converge, for `scripts/check_converge_boundary.py`. On 14 December 2026, `ansible-galaxy install` without `-p` put 21 installed roles into `./roles`, then first on the path, and `~/.ansible/roles` was moved to the front to stop that.
+
+Keep uc-controller's own roles, today `caddy_static` and `webserver`, in one folder, with `roles_path = ~/.ansible/roles:./roles`, and state which concern each role belongs to as data, a list the boundary check reads, or drop the check if the split has never caught a mistake. Update the check, its tests, `README.md`, `roles/README.md` and the docs that describe the folders with it.
 
 ### Version policy
 
