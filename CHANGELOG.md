@@ -6,6 +6,8 @@ Write entries in the Unreleased section below as work happens. `scripts/cut-rele
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
 * Archiving this version
 
 ## [0.4.0] - 2026-12-14
